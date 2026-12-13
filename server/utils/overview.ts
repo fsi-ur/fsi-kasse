@@ -63,6 +63,43 @@ export function parseStandFilter(value: unknown): StandFilter | null {
 
 export type EventOverview = Awaited<ReturnType<typeof loadEventOverview>>
 
+export interface SettlementItemPriceLine {
+  id: number | null
+  name: string
+  unitPrice: number
+  quantity: number
+}
+
+/**
+ * Regular sales of the whole event per item *and* price, for the accounting app's partner
+ * settlement: an item sold at several prices becomes one line per price there, so every line's
+ * total is exactly quantity × unit price.
+ */
+export async function loadSettlementItemPriceLines(eventId: number): Promise<SettlementItemPriceLine[]> {
+  const rows = normalizeBigInt(await query(`
+    SELECT
+      oi.item_id AS id,
+      COALESCE(MAX(i.name), MAX(oi.item_name)) AS name,
+      oi.unit_price AS unit_price,
+      SUM(oi.quantity) AS quantity
+    FROM orders o
+    JOIN order_items oi ON o.id = oi.order_id
+    LEFT JOIN items i ON oi.item_id = i.id
+    WHERE o.fachschaft = 0
+      AND oi.line_kind = 'item'
+      AND o.event_id = ?
+    GROUP BY oi.item_id, oi.unit_price
+    ORDER BY name ASC, oi.unit_price ASC
+  `, [eventId])) as Array<{ id: unknown, name: unknown, unit_price: unknown, quantity: unknown }>
+
+  return rows.map(row => ({
+    id: row.id == null ? null : Number(row.id),
+    name: String(row.name ?? ''),
+    unitPrice: Number(row.unit_price ?? 0),
+    quantity: Number(row.quantity ?? 0),
+  }))
+}
+
 export async function loadEventOverview(eventId: number, stand: StandFilter) {
   // All aggregates value the order lines through their own snapshot columns —
   // items is joined only to prefer the item's current name. Sales are valued

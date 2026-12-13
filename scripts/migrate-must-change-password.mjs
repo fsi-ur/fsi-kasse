@@ -1,7 +1,6 @@
 import * as mariadb from 'mariadb'
 
 const {
-  ACCOUNTING_MODE = 'standalone',
   DB_HOST = 'kasse-db',
   DB_PORT = '3306',
   DB_USER = 'fsi',
@@ -13,12 +12,9 @@ const {
 const TABLE_NAME = 'users'
 const COLUMN_NAME = 'must_change_password'
 
-// In connected mode the users table lives in the accounting database and is
-// owned by the accounting application, which runs its own migration for it.
-if (ACCOUNTING_MODE.toLowerCase() === 'connected') {
-  console.log('migrate-must-change-password: skipped (connected accounting mode)')
-  process.exit(0)
-}
+// Runs in both modes: it only ever touches this app's own database (DB_*), never the accounting
+// one. In connected mode the local users table is unused, but it must still have the same columns
+// as in standalone mode, or database snapshots don't match between installations.
 
 async function getCurrentDatabaseName(conn) {
   const rows = await conn.query('SELECT DATABASE() AS db_name')

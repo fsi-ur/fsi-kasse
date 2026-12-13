@@ -169,6 +169,32 @@ export interface IntegrationEventTotals {
   totalIncome: number
 }
 
+/**
+ * What the Buchhaltung takes over into the partner settlement of a joint event: the sold items and
+ * the cash/card split. Always for the whole event. Optional, so an older Buchhaltung ignores it and
+ * the contract version stays 1. Consistent by construction:
+ * Σ items.revenue + otherSales = revenueCash + revenueCard, and
+ * revenueCash + revenueCard + deposit + donations + payments = totals.totalIncome.
+ */
+export interface IntegrationSettlementSource {
+  /**
+   * One line per item and price (revenue = quantity × unitPrice). `key` is `item:<id>`, with
+   * `@<price in cents>` appended when the item sold at several prices.
+   */
+  items: Array<{ key: string, name: string, quantity: number, unitPrice: number, revenue: number }>
+  /** Sales that are no item line (voucher sales and the like). */
+  otherSales: number
+  /** Item and voucher sales, without deposits. */
+  revenueCash: number
+  revenueCard: number
+  deposit: { cash: number, card: number }
+  donations: { cash: number, card: number }
+  /** Payments by the Fachschaft for items handed out to it. */
+  payments: { cash: number, card: number }
+  card: { feesActual: number, feesEstimated: number, payout: number }
+  stands: Array<{ key: string, name: string, revenue: number, cash: number, card: number }>
+}
+
 export type IntegrationEventOverviewResponse =
   | { ok: true, contractVersion: number, linked: false }
   | {
@@ -178,6 +204,7 @@ export type IntegrationEventOverviewResponse =
       event: { id: number, name: string }
       generatedAt: string
       totals: IntegrationEventTotals
+      settlementSource?: IntegrationSettlementSource
       filters: ViewFilter[]
       sections: ViewSection[]
     }

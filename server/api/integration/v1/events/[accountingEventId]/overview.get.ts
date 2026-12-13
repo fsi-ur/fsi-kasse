@@ -2,9 +2,9 @@ import { defineEventHandler, getQuery, getRouterParam } from 'h3'
 import { query } from '~/server/utils/db'
 import { getCashRegisterSettings } from '~/server/utils/appSettings'
 import { isCardConfigured } from '~/server/utils/sumup'
-import { loadEventOverview, parseStandFilter } from '~/server/utils/overview'
+import { loadEventOverview, loadSettlementItemPriceLines, parseStandFilter } from '~/server/utils/overview'
 import { requireIntegrationKey } from '~/server/utils/integration/auth'
-import { buildEventOverviewTotals, buildEventOverviewView, standFilterValues } from '~/server/utils/integration/eventOverviewView'
+import { buildEventOverviewTotals, buildEventOverviewView, buildSettlementSource, standFilterValues } from '~/server/utils/integration/eventOverviewView'
 import { INTEGRATION_CONTRACT_VERSION, type IntegrationEventOverviewResponse } from '~/server/utils/integration/viewContract'
 import { isLanguage } from '~/shared/i18n'
 
@@ -72,6 +72,7 @@ export default defineEventHandler(async (event): Promise<IntegrationEventOvervie
     event: { id: eventId, name: String(localEvent.name) },
     generatedAt: new Date().toISOString(),
     totals: buildEventOverviewTotals(wholeEvent),
+    settlementSource: buildSettlementSource(wholeEvent, await loadSettlementItemPriceLines(eventId)),
     filters: view.filters,
     sections: view.sections,
   }

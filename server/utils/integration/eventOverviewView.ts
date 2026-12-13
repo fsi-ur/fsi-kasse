@@ -1,7 +1,8 @@
 import { translate, type Language } from '~/shared/i18n'
-import type { EventOverview } from '~/server/utils/overview'
+import type { EventOverview, SettlementItemPriceLine } from '~/server/utils/overview'
 import type {
   IntegrationEventTotals,
+  IntegrationSettlementSource,
   ViewBlock,
   ViewFilter,
   ViewSection,
@@ -43,6 +44,76 @@ export function buildEventOverviewTotals(overview: EventOverview): IntegrationEv
     fachschaftPaymentCount: overview.payments.count,
     fachschaftGivenOutWorth: overview.fachschaft.totalWorth,
     totalIncome: orderRevenue + donations + fachschaftPayments,
+  }
+}
+
+const cents = (value: number) => Math.round(value * 100) / 100
+
+const itemKey = (line: Pick<SettlementItemPriceLine, 'id' | 'name'>) => line.id == null ? `name:${line.name}` : `item:${line.id}`
+
+/**
+ * One line per item and price. An item sold at a single price keeps its plain key, so a settlement
+ * imported earlier still matches; with several prices each line's key gets the price in cents.
+ */
+export function buildSettlementItems(itemLines: SettlementItemPriceLine[]): IntegrationSettlementSource['items'] {
+  const pricesPerItem = new Map<string, number>()
+  for (const line of itemLines) pricesPerItem.set(itemKey(line), (pricesPerItem.get(itemKey(line)) ?? 0) + 1)
+
+  return itemLines.map((line) => {
+    const key = itemKey(line)
+    return {
+      key: (pricesPerItem.get(key) ?? 0) > 1 ? `${key}@${Math.round(line.unitPrice * 100)}` : key,
+      name: line.name,
+      quantity: line.quantity,
+      unitPrice: line.unitPrice,
+      revenue: cents(line.quantity * line.unitPrice),
+    }
+  })
+}
+
+/**
+ * The figures the Buchhaltung takes over into a joint event's partner settlement. Built from the
+ * whole-event overview. Deposits are taken in cash or card like the order they belong to; their split
+ * is not tracked separately, so it is apportioned by the order revenue's cash/card split.
+ */
+export function buildSettlementSource(overview: EventOverview, itemLines: SettlementItemPriceLine[]): IntegrationSettlementSource {
+  const items = buildSettlementItems(itemLines)
+  const itemsRevenue = items.reduce((sum, item) => sum + item.revenue, 0)
+
+  const totalCash = overview.regular.cashRevenue
+  const totalCard = overview.regular.cardRevenue
+  const depositNet = overview.regular.depositRevenue
+  const orderTotal = totalCash + totalCard
+  const depositCard = orderTotal !== 0 ? cents(depositNet * totalCard / orderTotal) : 0
+  const depositCash = cents(depositNet - depositCard)
+  const revenueCash = cents(totalCash - depositCash)
+  const revenueCard = cents(totalCard - depositCard)
+
+  const card = overview.card.settlement.reduce(
+    (sum, row) => ({
+      feesActual: sum.feesActual + row.fees_actual,
+      feesEstimated: sum.feesEstimated + row.fees_estimated,
+      payout: sum.payout + row.payout,
+    }),
+    { feesActual: 0, feesEstimated: 0, payout: 0 },
+  )
+
+  return {
+    items,
+    otherSales: cents(revenueCash + revenueCard - itemsRevenue),
+    revenueCash,
+    revenueCard,
+    deposit: { cash: depositCash, card: depositCard },
+    donations: { cash: cents(overview.donations.cash), card: cents(overview.donations.card) },
+    payments: { cash: cents(overview.payments.cash), card: cents(overview.payments.card) },
+    card: { feesActual: cents(card.feesActual), feesEstimated: cents(card.feesEstimated), payout: cents(card.payout) },
+    stands: overview.stands.map(stand => ({
+      key: stand.id == null ? 'none' : String(stand.id),
+      name: stand.name ?? '',
+      revenue: cents(stand.revenue),
+      cash: cents(stand.revenue - stand.revenueCard),
+      card: cents(stand.revenueCard),
+    })),
   }
 }
 
