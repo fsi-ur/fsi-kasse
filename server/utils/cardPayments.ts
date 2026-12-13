@@ -32,7 +32,8 @@ export type CardPaymentStatus = 'created' | 'processing' | 'successful' | 'faile
 const FINAL_STATUSES: CardPaymentStatus[] = ['booked', 'failed', 'booking_failed', 'resolved']
 /** A payment SumUp has never heard of after this long was not started at the terminal. */
 export const STALE_AFTER_SECONDS = 5 * 60
-const MAX_FEE_REFRESH = 50
+/** Payments per refreshCardFees call: one SumUp request each, so a batch must stay well below a proxy timeout. */
+const FEE_REFRESH_BATCH = 50
 
 export const LATE_SUCCESS_ERROR = 'Zahlung nachträglich erfolgreich – prüfen, ob bar kassiert wurde'
 const NOT_STARTED_REASON = 'Zahlung wurde am Terminal nicht gestartet'
@@ -525,21 +526,31 @@ export async function finalizeCardPayment(clientUuid: string, options: FinalizeO
   })
 }
 
-/** Payments whose fee SumUp has not reported yet: fetched one by one, capped per call. */
-export async function refreshCardFees(eventId: number) {
+/**
+ * One batch of payments whose fee SumUp has not reported yet, fetched one by
+ * one. The caller repeats with `nextAfterId` until it is null; the cursor (not
+ * just "fee still missing") keeps payments without a fee from blocking later ones.
+ */
+export async function refreshCardFees(eventId: number, afterId = 0) {
   const rows = await query<Array<{ id: unknown, sumup_client_transaction_id: string }>>(
     `SELECT id, sumup_client_transaction_id
      FROM card_payments
-     WHERE event_id = ? AND status = 'booked' AND fee_amount IS NULL AND sumup_client_transaction_id IS NOT NULL
+     WHERE event_id = ? AND id > ? AND status = 'booked' AND fee_amount IS NULL AND sumup_client_transaction_id IS NOT NULL
      ORDER BY id
-     LIMIT ${MAX_FEE_REFRESH}`,
-    [eventId],
+     LIMIT ${FEE_REFRESH_BATCH}`,
+    [eventId, afterId],
   )
 
+  let checked = 0
   let updated = 0
+  let fetchError: string | null = null
   for (const row of rows) {
     const fetched = await sumup().getTransaction(row.sumup_client_transaction_id)
-    if (!fetched.ok) break
+    if (!fetched.ok) {
+      fetchError = fetched.error
+      break
+    }
+    checked += 1
     const fee = fetched.transaction?.feeAmount
     if (fee == null) continue
     await query(`UPDATE card_payments SET fee_amount = ? WHERE id = ?`, [fee.toFixed(2), row.id])
@@ -550,7 +561,15 @@ export async function refreshCardFees(eventId: number) {
     `SELECT COUNT(*) AS count FROM card_payments WHERE event_id = ? AND status = 'booked' AND fee_amount IS NULL`,
     [eventId],
   )
-  return { checked: rows.length, updated, remaining: Number(remaining[0]?.count ?? 0) }
+  const more = !fetchError && rows.length === FEE_REFRESH_BATCH
+  return {
+    checked,
+    updated,
+    remaining: Number(remaining[0]?.count ?? 0),
+    nextAfterId: more ? Number(rows[rows.length - 1]!.id) : null,
+    /** Set when SumUp failed mid-batch; the fees updated before that are saved. */
+    fetchError,
+  }
 }
 
 /** The SQL condition (alias cp) for payments that need an admin: booking failed, or stuck at the terminal. */

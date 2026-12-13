@@ -358,7 +358,7 @@
               @click="refreshFees"
             >
               <Icon name="material-symbols:refresh-rounded" class="h-4 w-4" aria-hidden="true" />
-              {{ t('overview.settlement.refreshFees') }}
+              {{ refreshingFees ? t('overview.settlement.refreshingFees', { checked: feesChecked }) : t('overview.settlement.refreshFees') }}
             </button>
           </div>
 
@@ -582,19 +582,40 @@ const settlement = computed<any[]>(() => data.value?.card?.settlement ?? [])
 const cardProblemCount = computed(() => Number(data.value?.card?.problem_count ?? 0))
 
 const refreshingFees = ref(false)
+const feesChecked = ref(0)
+// The server works in batches; keep asking until every open payment was checked.
 async function refreshFees() {
   if (!selectedEvent.value || refreshingFees.value) return
+  const eventId = Number(selectedEvent.value)
   refreshingFees.value = true
+  feesChecked.value = 0
+  let updated = 0
+  let remaining: number | null = null
+  let error: string | null = null
   try {
-    const res = await $fetch<any>('/api/card-payments/refresh-fees', { method: 'POST', body: { event_id: Number(selectedEvent.value) } })
-    if (!res.ok) {
-      toast.error(res.error || t('common.unknownError'))
-      return
+    let afterId: number | null = 0
+    while (afterId != null) {
+      const res: any = await $fetch<any>('/api/card-payments/refresh-fees', { method: 'POST', body: { event_id: eventId, after_id: afterId } })
+      if (!res.ok) {
+        error = res.error || t('common.unknownError')
+        break
+      }
+      updated += res.updated
+      remaining = res.remaining
+      feesChecked.value += res.checked
+      error = res.fetchError
+      afterId = res.nextAfterId
     }
-    toast.info(t('overview.settlement.feesRefreshed', { updated: res.updated, remaining: res.remaining }))
-    await loadOverview()
   } catch {
-    toast.error(t('common.unknownError'))
+    error = t('common.unknownError')
+  }
+  try {
+    if (error) toast.error(error)
+    // Batches before an error are saved, so report and show them either way.
+    if (remaining != null && (!error || updated > 0)) {
+      toast.info(t('overview.settlement.feesRefreshed', { updated, remaining }))
+      await loadOverview()
+    }
   } finally {
     refreshingFees.value = false
   }

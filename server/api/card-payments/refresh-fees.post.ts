@@ -8,8 +8,11 @@ export default defineEventHandler(async (event) => {
   if (!current.ok) return current
   if (!isCardConfigured()) return { ok: false, error: CARD_NOT_CONFIGURED_ERROR }
 
-  const eventId = Number((await readBody(event))?.event_id)
+  const body = await readBody(event)
+  const eventId = Number(body?.event_id)
   if (!Number.isInteger(eventId) || eventId <= 0) return { ok: false, error: 'Missing eventId' }
+  const afterId = Number(body?.after_id ?? 0)
+  if (!Number.isInteger(afterId) || afterId < 0) return { ok: false, error: 'Invalid afterId' }
 
-  return { ok: true, ...(await refreshCardFees(eventId)) }
+  return { ok: true, ...(await refreshCardFees(eventId, afterId)) }
 })
